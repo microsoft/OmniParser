@@ -533,18 +533,20 @@ def check_ocr_box(image_source: Union[str, Image.Image], display_img = True, out
         result = reader.readtext(image_np, **easyocr_args)
         coord = [item[0] for item in result]
         text = [item[1] for item in result]
+    if output_bb_format == 'xywh':
+        bb = [get_xywh(item) for item in coord]
+    elif output_bb_format == 'xyxy':
+        bb = [get_xyxy(item) for item in coord]
+    else:
+        raise ValueError("output_bb_format must be 'xywh' or 'xyxy'")
+
     if display_img:
         opencv_img = cv2.cvtColor(image_np, cv2.COLOR_RGB2BGR)
-        bb = []
-        for item in coord:
-            x, y, a, b = get_xywh(item)
-            bb.append((x, y, a, b))
-            cv2.rectangle(opencv_img, (x, y), (x+a, y+b), (0, 255, 0), 2)
+        for left, top, right, bottom in bb:
+            if output_bb_format == 'xywh':
+                right += left
+                bottom += top
+            cv2.rectangle(opencv_img, (left, top), (right, bottom), (0, 255, 0), 2)
         #  matplotlib expects RGB
         plt.imshow(cv2.cvtColor(opencv_img, cv2.COLOR_BGR2RGB))
-    else:
-        if output_bb_format == 'xywh':
-            bb = [get_xywh(item) for item in coord]
-        elif output_bb_format == 'xyxy':
-            bb = [get_xyxy(item) for item in coord]
     return (text, bb), goal_filtering
