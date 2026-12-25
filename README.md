@@ -67,6 +67,40 @@ To run gradio demo, simply run:
 python gradio_demo.py
 ```
 
+<details>
+<summary>EasyOCR reports <code>src is not a numpy array</code> in <code>cv2.cvtColor</code></summary>
+
+If you see [this error](https://github.com/microsoft/OmniParser/issues/331) with **Use PaddleOCR**
+unchecked, run this Python snippet from the repository root in Gradio's environment.
+It checks the conversion in EasyOCR's traceback without loading any models.
+
+```python
+import cv2
+import numpy as np
+from PIL import Image
+
+print("OpenCV", cv2.__version__, "NumPy", np.__version__)
+sample = np.zeros((8, 8, 3), dtype=np.uint8)
+print("Synthetic:", cv2.cvtColor(sample, cv2.COLOR_BGR2GRAY).shape)
+with Image.open("imgs/demo_image.jpg") as image:
+    print("Demo:", cv2.cvtColor(np.array(image), cv2.COLOR_BGR2GRAY).shape)
+```
+
+Expect `(8, 8)` and `(2160, 3240)`. If the synthetic array fails, the error occurs
+independently of the upload (see [opencv-python#1114](https://github.com/opencv/opencv-python/issues/1114)).
+Check `python -m pip list` for multiple [OpenCV wheels](https://pypi.org/project/opencv-python/#installation-and-usage)
+sharing the `cv2` module. For comparison, install a single wheel in a fresh Python 3.12
+environment and rerun the snippet there:
+
+```sh
+python -m pip install numpy==1.26.4 opencv-python-headless==4.11.0.86 Pillow
+```
+
+If Gradio still fails, include the output from the original environment, Python and EasyOCR
+versions, installed OpenCV packages, and the full traceback in your issue.
+
+</details>
+
 ## Model Weights License
 `icon_detect_v3` is based on the MIT-licensed YOLOv9 implementation. Earlier Ultralytics-based icon detectors retain their original AGPL license. The caption models are under the MIT license.
 
