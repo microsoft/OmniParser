@@ -238,11 +238,13 @@ def remove_overlap(boxes, iou_threshold, ocr_bbox=None):
     return torch.tensor(filtered_boxes)
 
 
-def remove_overlap_new(boxes, iou_threshold, ocr_bbox=None):
+def remove_overlap_new(boxes, iou_threshold, ocr_bbox=None, ocr_conf_threshold=0.5):
     '''
-    ocr_bbox format: [{'type': 'text', 'bbox':[x,y], 'interactivity':False, 'content':str }, ...]
+    ocr_bbox format: [{'type': 'text', 'bbox':[x,y], 'interactivity':False, 'content':str, 'confidence':float (optional) }, ...]
     boxes format: [{'type': 'icon', 'bbox':[x,y], 'interactivity':True, 'content':None }, ...]
 
+    Low-confidence OCR boxes (< ocr_conf_threshold) that enclose 2 or more detected
+    icon boxes are dropped so junk OCR reads of icon rows do not suppress toolbar icons.
     '''
     assert ocr_bbox is None or isinstance(ocr_bbox, List)
 
@@ -268,15 +270,14 @@ def remove_overlap_new(boxes, iou_threshold, ocr_bbox=None):
 
     def is_inside(box1, box2):
         # return box1[0] >= box2[0] and box1[1] >= box2[1] and box1[2] <= box2[2] and box1[3] <= box2[3]
+        area1 = box_area(box1)
+        if area1 <= 0:
+            return False
         intersection = intersection_area(box1, box2)
-        ratio1 = intersection / box_area(box1)
+        ratio1 = intersection / area1
         return ratio1 > 0.80
 
-    # boxes = boxes.tolist()
-    filtered_boxes = []
-    if ocr_bbox:
-        filtered_boxes.extend(ocr_bbox)
-    # print('ocr_bbox!!!', ocr_bbox)
+    valid_boxes = []
     for i, box1_elem in enumerate(boxes):
         box1 = box1_elem['bbox']
         is_valid_box = True
@@ -287,35 +288,56 @@ def remove_overlap_new(boxes, iou_threshold, ocr_bbox=None):
                 is_valid_box = False
                 break
         if is_valid_box:
-            if ocr_bbox:
-                # keep yolo boxes + prioritize ocr label
-                box_added = False
-                ocr_labels = ''
-                for box3_elem in ocr_bbox:
-                    if not box_added:
-                        box3 = box3_elem['bbox']
-                        if is_inside(box3, box1): # ocr inside icon
-                            # box_added = True
-                            # delete the box3_elem from ocr_bbox
-                            try:
-                                # gather all ocr labels
-                                ocr_labels += box3_elem['content'] + ' '
-                                filtered_boxes.remove(box3_elem)
-                            except:
-                                continue
-                            # break
-                        elif is_inside(box1, box3): # icon inside ocr, don't added this icon box, no need to check other ocr bbox bc no overlap between ocr bbox, icon can only be in one ocr box
-                            box_added = True
-                            break
-                        else:
-                            continue
+            valid_boxes.append(box1_elem)
+
+    has_ocr_bbox = ocr_bbox is not None
+    # Drop low-confidence OCR boxes that span >= 2 detected icons (e.g. icon rows read as junk text).
+    if ocr_bbox:
+        ocr_bbox = [
+            ocr_elem for ocr_elem in ocr_bbox
+            if not (
+                ocr_elem.get('confidence') is not None
+                and ocr_elem['confidence'] < ocr_conf_threshold
+                and sum(1 for b in valid_boxes if is_inside(b['bbox'], ocr_elem['bbox'])) >= 2
+            )
+        ]
+
+    # boxes = boxes.tolist()
+    filtered_boxes = []
+    if ocr_bbox:
+        filtered_boxes.extend(ocr_bbox)
+    # print('ocr_bbox!!!', ocr_bbox)
+    for box1_elem in valid_boxes:
+        box1 = box1_elem['bbox']
+        if has_ocr_bbox:
+            # keep yolo boxes + prioritize ocr label
+            box_added = False
+            ocr_labels = ''
+            for box3_elem in ocr_bbox:
                 if not box_added:
-                    if ocr_labels:
-                        filtered_boxes.append({'type': 'icon', 'bbox': box1_elem['bbox'], 'interactivity': True, 'content': ocr_labels, 'source':'box_yolo_content_ocr'})
+                    box3 = box3_elem['bbox']
+                    if is_inside(box3, box1): # ocr inside icon
+                        # box_added = True
+                        # delete the box3_elem from ocr_bbox
+                        try:
+                            # gather all ocr labels
+                            ocr_labels += box3_elem['content'] + ' '
+                            filtered_boxes.remove(box3_elem)
+                        except:
+                            continue
+                        # break
+                    elif is_inside(box1, box3): # icon inside ocr, don't added this icon box, no need to check other ocr bbox bc no overlap between ocr bbox, icon can only be in one ocr box
+                        box_added = True
+                        break
                     else:
-                        filtered_boxes.append({'type': 'icon', 'bbox': box1_elem['bbox'], 'interactivity': True, 'content': None, 'source':'box_yolo_content_yolo'})
-            else:
-                filtered_boxes.append(box1)
+                        continue
+            if not box_added:
+                if ocr_labels:
+                    filtered_boxes.append({'type': 'icon', 'bbox': box1_elem['bbox'], 'interactivity': True, 'content': ocr_labels, 'source':'box_yolo_content_ocr'})
+                else:
+                    filtered_boxes.append({'type': 'icon', 'bbox': box1_elem['bbox'], 'interactivity': True, 'content': None, 'source':'box_yolo_content_yolo'})
+        else:
+            filtered_boxes.append(box1)
     return filtered_boxes # torch.tensor(filtered_boxes)
 
 
@@ -414,7 +436,7 @@ def int_box_area(box, w, h):
     area = (int_box[2] - int_box[0]) * (int_box[3] - int_box[1])
     return area
 
-def get_som_labeled_img(image_source: Union[str, Image.Image], model=None, BOX_TRESHOLD=0.01, output_coord_in_ratio=False, ocr_bbox=None, text_scale=0.4, text_padding=5, draw_bbox_config=None, caption_model_processor=None, ocr_text=[], use_local_semantics=True, iou_threshold=0.9,prompt=None, scale_img=False, imgsz=None, batch_size=128):
+def get_som_labeled_img(image_source: Union[str, Image.Image], model=None, BOX_TRESHOLD=0.01, output_coord_in_ratio=False, ocr_bbox=None, text_scale=0.4, text_padding=5, draw_bbox_config=None, caption_model_processor=None, ocr_text=[], use_local_semantics=True, iou_threshold=0.9,prompt=None, scale_img=False, imgsz=None, batch_size=128, ocr_conf=None):
     """Process either an image path or Image object
     
     Args:
@@ -441,7 +463,16 @@ def get_som_labeled_img(image_source: Union[str, Image.Image], model=None, BOX_T
         print('no ocr bbox!!!')
         ocr_bbox = None
 
-    ocr_bbox_elem = [{'type': 'text', 'bbox':box, 'interactivity':False, 'content':txt, 'source': 'box_ocr_content_ocr'} for box, txt in zip(ocr_bbox, ocr_text) if int_box_area(box, w, h) > 0] 
+    ocr_bbox_elem = [
+        {'type': 'text', 'bbox': box, 'interactivity': False, 'content': txt, 'source': 'box_ocr_content_ocr',
+         **({'confidence': conf} if conf is not None else {})}
+        for box, txt, conf in zip(
+            ocr_bbox,
+            ocr_text,
+            ocr_conf if ocr_conf is not None else [None] * len(ocr_text),
+        )
+        if int_box_area(box, w, h) > 0
+    ]
     xyxy_elem = [{'type': 'icon', 'bbox':box, 'interactivity':True, 'content':None} for box in xyxy.tolist() if int_box_area(box, w, h) > 0]
     filtered_boxes = remove_overlap_new(boxes=xyxy_elem, iou_threshold=iou_threshold, ocr_bbox=ocr_bbox_elem)
     
@@ -511,7 +542,7 @@ def get_xywh_yolo(input):
     x, y, w, h = int(x), int(y), int(w), int(h)
     return x, y, w, h
 
-def check_ocr_box(image_source: Union[str, Image.Image], display_img = True, output_bb_format='xywh', goal_filtering=None, easyocr_args=None, use_paddleocr=False):
+def check_ocr_box(image_source: Union[str, Image.Image], display_img = True, output_bb_format='xywh', goal_filtering=None, easyocr_args=None, use_paddleocr=False, return_conf=False):
     if isinstance(image_source, str):
         image_source = Image.open(image_source)
     if image_source.mode == 'RGBA':
@@ -525,14 +556,17 @@ def check_ocr_box(image_source: Union[str, Image.Image], display_img = True, out
         else:
             text_threshold = easyocr_args['text_threshold']
         result = paddle_ocr.ocr(image_np, cls=False)[0]
-        coord = [item[0] for item in result if item[1][1] > text_threshold]
-        text = [item[1][0] for item in result if item[1][1] > text_threshold]
+        filtered = [item for item in result if item[1][1] > text_threshold]
+        coord = [item[0] for item in filtered]
+        text = [item[1][0] for item in filtered]
+        conf = [item[1][1] for item in filtered]
     else:  # EasyOCR
         if easyocr_args is None:
             easyocr_args = {}
         result = reader.readtext(image_np, **easyocr_args)
         coord = [item[0] for item in result]
         text = [item[1] for item in result]
+        conf = [item[2] for item in result]
     if display_img:
         opencv_img = cv2.cvtColor(image_np, cv2.COLOR_RGB2BGR)
         bb = []
@@ -547,4 +581,6 @@ def check_ocr_box(image_source: Union[str, Image.Image], display_img = True, out
             bb = [get_xywh(item) for item in coord]
         elif output_bb_format == 'xyxy':
             bb = [get_xyxy(item) for item in coord]
+    if return_conf:
+        return (text, bb, conf), goal_filtering
     return (text, bb), goal_filtering
